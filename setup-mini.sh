@@ -12,7 +12,7 @@
 #                (hidden, never in shell history); Enter there = login link + QR instead.
 #   REDIS_URL    shared Redis (from the vault). Only tested and stored root-only for phase 2; never printed.
 #   MEMBER       who this PC belongs to (e.g. rifqy). Not given: asked on the terminal.
-#                Tailscale name = <member>-<serial> so people see the owner; hostname and nodeId stay the serial
+#                Tailscale name = prof-pcmini-<member>-<serial> so people see the owner; hostname and nodeId stay the serial
 #                (the queue uses the nodeId, so a PC changing hands only needs a Tailscale relabel).
 #   MODEL        Ollama tag, default the Unsloth Qwen4 GGUF that fits 32 GB.
 #   SKIP_MODEL=1 skip the ~20 GB download.
@@ -51,7 +51,7 @@ MEMBER=${MEMBER:-$OLD_MEMBER}
 if [ -z "$MEMBER" ] && [ -r /dev/tty ]; then
   read -rp "Nama member pemilik PC ini (contoh: rifqy): " MEMBER < /dev/tty || true
 fi
-MEMBER=$(clean "${MEMBER:-}")
+MEMBER=$(clean "${MEMBER:-}" | cut -c1-20 | sed 's/-$//')  # short enough that the serial is never cut from the 63-char name
 [ -n "$MEMBER" ] && echo -e "Member: ${B}${MEMBER}${N}" || warn "no member name: set it later with MEMBER=<name> and run again"
 hostnamectl set-hostname "$SERIAL"
 if grep -q '^127\.0\.1\.1' /etc/hosts; then sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t${SERIAL}/" /etc/hosts
@@ -68,8 +68,9 @@ jq -n --arg s "$SERIAL" --arg mem "$MEMBER" --arg src "$SOURCE" --arg ps "$PRODU
   > /etc/nodeagent/identity.json
 chmod 600 /etc/nodeagent/identity.json
 
-# ---------- 2. Tailscale, named <member>-<serial> ----------
-TS_WANT=$(clean "${MEMBER:+${MEMBER}-}${SERIAL}")
+# ---------- 2. Tailscale, named prof-pcmini-<member>-<serial> ----------
+TS_PREFIX=prof-pcmini
+TS_WANT=$(clean "${TS_PREFIX}-${MEMBER:+${MEMBER}-}${SERIAL}")
 step "2/5 Tailscale (name: ${TS_WANT})"
 command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
 systemctl enable --now tailscaled >/dev/null
@@ -81,20 +82,36 @@ fi
 if tailscale status >/dev/null 2>&1; then
   tailscale set --hostname="$TS_WANT" --ssh   # already logged in: just rename
 elif [ -n "${TS_AUTHKEY:-}" ]; then
-  tailscale up --authkey="$TS_AUTHKEY" --hostname="$TS_WANT" --ssh
+  tailscale up --authkey="$TS_AUTHKEY" --hostname="$TS_WANT" --ssh --advertise-tags=tag:node
 else
-  echo "Open the link (or scan the QR) and log in with the Professionals Tailscale account:"
-  tailscale up --hostname="$TS_WANT" --ssh --qr
+  # QR login: the tag is requested too, so the device lands as tag:node (no key expiry) as long as the
+  # person who logs in owns tag:node in the policy (tagOwners: admins, Faizal, Rifqy).
+  echo "Open the link (or scan the QR) and log in with the Professionals Tailscale account (tailnet faizal.edrus@gmail.com):"
+  tailscale up --hostname="$TS_WANT" --ssh --advertise-tags=tag:node --qr
 fi
 TS_IP=$(tailscale ip -4 2>/dev/null | head -1 || true)
-TS_NAME=$(tailscale status --json 2>/dev/null | jq -r '.Self.HostName // empty')
-[ "$TS_NAME" = "$TS_WANT" ] || warn "Tailscale name is '$TS_NAME', expected '$TS_WANT' (another device may hold it: remove the old one in the admin)"
+# The admin shows the MagicDNS label, and a rename takes a few seconds to come back from the control server.
+ts_name() { tailscale status --json 2>/dev/null | jq -r '(.Self.DNSName // "" | split(".")[0]) as $d | if $d != "" then $d else (.Self.HostName // "") end'; }
+TS_NAME=$(ts_name)
+for _ in $(seq 1 15); do [ "$TS_NAME" = "$TS_WANT" ] && break; sleep 2; TS_NAME=$(ts_name); done
+[ "$TS_NAME" = "$TS_WANT" ] || warn "Tailscale name is '$TS_NAME', expected '$TS_WANT': in the admin, Machines -> $TS_NAME -> ... -> Edit machine name -> turn on 'Auto-generate from OS hostname' (or type $TS_WANT); remove any old device that already holds $TS_WANT"
 TAGS=$(tailscale status --json 2>/dev/null | jq -r '(.Self.Tags // []) | join(",")')
-[ -n "$TAGS" ] || warn "no tag on this device: in the admin, Machines → $SERIAL → Edit ACL tags → tag:node (stops key expiry)"
+[ -n "$TAGS" ] || warn "no tag on this device (joined before tags were requested): in the admin, Machines -> $TS_NAME -> ... -> Edit ACL tags -> tag:node (stops key expiry). Only needed once."
 
 # ---------- 3. Ollama + Qwen4 ----------
 step "3/5 Ollama + ${MODEL}"
-command -v ollama >/dev/null || curl -fsSL https://ollama.com/install.sh | sh
+# A run interrupted mid-install can leave the binary without its systemd unit: install again in that case.
+has_unit() { systemctl cat ollama.service >/dev/null 2>&1; }
+if ! command -v ollama >/dev/null || ! has_unit; then curl -fsSL https://ollama.com/install.sh | sh; fi
+# Still no unit (the installer skipped systemd): write the standard one.
+if ! has_unit; then
+  warn "ollama.service missing after install: creating it"
+  id ollama >/dev/null 2>&1 || useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama
+  printf '%s\n' "[Unit]" "Description=Ollama Service" "After=network-online.target" "" \
+    "[Service]" "ExecStart=$(command -v ollama) serve" "User=ollama" "Group=ollama" "Restart=always" "RestartSec=3" \
+    "Environment=\"PATH=/usr/local/bin:/usr/bin:/bin\"" "" "[Install]" "WantedBy=multi-user.target" \
+    > /etc/systemd/system/ollama.service
+fi
 install -d /etc/systemd/system/ollama.service.d
 cat > /etc/systemd/system/ollama.service.d/mini.conf <<'EOF'
 [Service]
