@@ -1,5 +1,11 @@
 # professionals-mini-setup
 
+**AI PC (70%):** `wget -qO- https://raw.githubusercontent.com/Appgregator-projects/professionals-mini-setup/main/ai.sh | sudo bash`
+
+**VM PC (30%):** `wget -qO- https://raw.githubusercontent.com/Appgregator-projects/professionals-mini-setup/main/vm.sh | sudo bash`
+
+Both ask for the member name and the Tailscale key. `wget` ships with Ubuntu Server, so nothing to install first.
+
 Fresh Ubuntu Server without curl? `sudo apt-get -o DPkg::Lock::Timeout=900 update && sudo apt-get -o DPkg::Lock::Timeout=900 install -y curl` first (the timeout waits for Ubuntu's automatic updates instead of failing on the dpkg lock).
 
 Installer for Professionals AI mini servers (Ryzen 7, 32 GB, Ubuntu). One line on a fresh mini PC:
