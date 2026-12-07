@@ -31,3 +31,12 @@ Options (env, after `sudo`): `ROLE=ai` (default, Qwen4) or `ROLE=vm` (Docker + g
 **This repo is public: never commit a key, token or Redis URL here.** Pass them as env when running.
 
 Source of truth: `image/mini/setup-mini.sh` in `Appgregator-projects/professionals-server-container` (private). This repo is a public mirror of that one file.
+
+## Update all mini PCs at once (from a laptop in the tailnet)
+
+```bash
+./fleet.sh list                 # every mini PC + online/OFFLINE
+./fleet.sh update               # rerun setup on all (or: update ai / update vm)
+./fleet.sh run ai "systemctl is-active llama-server"
+```
+Runs as root over Tailscale SSH, 5 PCs at a time, logs in `./fleet-logs/`. Offline PCs are skipped: run it again when they are back.
