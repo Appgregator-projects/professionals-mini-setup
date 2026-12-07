@@ -79,6 +79,17 @@ hostnamectl set-hostname "$SERIAL"
 if grep -q '^127\.0\.1\.1' /etc/hosts; then sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t${SERIAL}/" /etc/hosts
 else printf '127.0.1.1\t%s\n' "$SERIAL" >> /etc/hosts; fi
 
+# Ubuntu Server's LVM layout gives / only about half the SSD (seen: 57 GB of a 128 GB SSD on the first MQR7).
+# Grow it into the free space of its volume group; online, no data touched.
+ROOT_DEV=$(findmnt -no SOURCE /)
+if lvs "$ROOT_DEV" >/dev/null 2>&1; then
+  VG=$(lvs --noheadings -o vg_name "$ROOT_DEV" | xargs)
+  FREE_G=$(vgs --noheadings --units g --nosuffix -o vg_free "$VG" | xargs | cut -d. -f1)
+  if [ "${FREE_G:-0}" -ge 5 ]; then
+    echo "Growing / by ${FREE_G} GB of unused SSD space..."
+    lvextend -l +100%FREE -r "$ROOT_DEV" >/dev/null && echo "   / is now $(df -h --output=size / | tail -1 | xargs)"
+  fi
+fi
 RAM_GB=$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)
 CPU=$(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2; exit}')
 install -d -m 700 /etc/nodeagent
@@ -141,7 +152,7 @@ else rm -rf "$SRC"; git clone -q --depth 1 https://github.com/ggml-org/llama.cpp
 LLAMA_REV=$(git -C "$SRC" rev-parse --short HEAD)
 if [ "$(cat /opt/llama.cpp/built-rev 2>/dev/null)" != "$LLAMA_REV" ] || [ ! -x /opt/llama.cpp/bin/llama-server ]; then
   echo "Building llama.cpp ${LLAMA_REV} for this CPU (5-15 min)..."
-  cmake -S "$SRC" -B "$SRC/build" -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release >/dev/null
+  cmake -S "$SRC" -B "$SRC/build" -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=ON -DCMAKE_BUILD_TYPE=Release >/dev/null
   cmake --build "$SRC/build" --config Release -j"$(nproc)" --target llama-server llama-cli >/dev/null
   install -d /opt/llama.cpp/bin
   install -m 755 "$SRC/build/bin/llama-server" "$SRC/build/bin/llama-cli" /opt/llama.cpp/bin/
