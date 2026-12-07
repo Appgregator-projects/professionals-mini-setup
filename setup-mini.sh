@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mini server phase 1 (Ryzen 7 32 GB): serial-number identity + Tailscale + Ollama/Qwen4 + Redis check.
+# Mini server phase 1 (Ryzen 7 32 GB): serial-number identity + Tailscale + llama.cpp/Qwen4 + Redis check.
 # Idempotent: run it again any time.
 #
 # Run on the mini PC itself (as the login user):
@@ -14,11 +14,16 @@
 #   MEMBER       who this PC belongs to (e.g. rifqy). Not given: asked on the terminal.
 #                Tailscale name = prof-pcmini-<member>-<serial> so people see the owner; hostname and nodeId stay the serial
 #                (the queue uses the nodeId, so a PC changing hands only needs a Tailscale relabel).
-#   MODEL        Ollama tag, default the Unsloth Qwen4 GGUF that fits 32 GB.
-#   SKIP_MODEL=1 skip the ~20 GB download.
+#   MODEL_QUANT  Unsloth Qwen4 quant, default UD-Q4_K_M (~35 GB download, ~21-25 GB RAM: the engram stays on SSD).
+#                UD-Q3_K_XL (17-19 GB RAM) if RAM is short.
+#   SKIP_MODEL=1 install llama.cpp but skip the download.
 set -euo pipefail
 
-MODEL=${MODEL:-hf.co/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M}
+MODEL_REPO=${MODEL_REPO:-unsloth/Qwen4-35B-A3B-GGUF}
+MODEL_QUANT=${MODEL_QUANT:-UD-Q4_K_M}
+MODEL_ALIAS=qwen4          # the model id the OpenAI API answers to (node agent defaultModel)
+LLAMA_PORT=8001            # 8080 is the node agent's; engine "openai", ollamaUrl http://127.0.0.1:8001
+MODEL="${MODEL_REPO}:${MODEL_QUANT}"
 G="\e[32m"; Y="\e[33m"; R="\e[31m"; B="\e[1m"; N="\e[0m"
 step() { echo -e "\n${B}${G}==> $*${N}"; }
 warn() { echo -e "${Y}!  $*${N}"; }
@@ -35,7 +40,7 @@ if pgrep -f '/usr/bin/unattended-upgrade$|/usr/bin/unattended-upgrade ' >/dev/nu
   systemctl stop apt-daily-upgrade.service apt-daily.service 2>/dev/null || true
   pkill -TERM -f '/usr/bin/unattended-upgrade( |$)' 2>/dev/null || true
 fi
-# The Tailscale/Ollama installers call apt without a lock timeout: wait until nothing holds it.
+# The Tailscale installer calls apt without a lock timeout: wait until nothing holds it.
 wait_apt() {
   local n=0
   while fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock >/dev/null 2>&1; do
@@ -118,46 +123,79 @@ for _ in $(seq 1 15); do [ "$TS_NAME" = "$TS_WANT" ] && break; sleep 2; TS_NAME=
 TAGS=$(tailscale status --json 2>/dev/null | jq -r '(.Self.Tags // []) | join(",")')
 [ -n "$TAGS" ] || warn "no tag on this device (joined before tags were requested): in the admin, Machines -> $TS_NAME -> ... -> Edit ACL tags -> tag:node (stops key expiry). Only needed once."
 
-# ---------- 3. Ollama + Qwen4 ----------
-step "3/5 Ollama + ${MODEL}"
-# A run interrupted mid-install can leave the binary without its systemd unit: install again in that case.
-has_unit() { systemctl cat ollama.service >/dev/null 2>&1; }
-wait_apt
-if ! command -v ollama >/dev/null || ! has_unit; then curl -fsSL https://ollama.com/install.sh | sh; fi
-# Still no unit (the installer skipped systemd): write the standard one.
-if ! has_unit; then
-  warn "ollama.service missing after install: creating it"
-  id ollama >/dev/null 2>&1 || useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama
-  printf '%s\n' "[Unit]" "Description=Ollama Service" "After=network-online.target" "" \
-    "[Service]" "ExecStart=$(command -v ollama) serve" "User=ollama" "Group=ollama" "Restart=always" "RestartSec=3" \
-    "Environment=\"PATH=/usr/local/bin:/usr/bin:/bin\"" "" "[Install]" "WantedBy=multi-user.target" \
-    > /etc/systemd/system/ollama.service
+# ---------- 3. llama.cpp + Qwen4 ----------
+# Qwen4's Unsloth GGUF is two shards: the weights (~24 GB at Q4, in RAM) and the engram (~11.5 GB n-gram table)
+# that llama.cpp reads from SSD on demand (--load-mode mmap --lazy-mode on). Ollama can pull neither the shards
+# nor keep the engram on disk, so this node runs llama-server (OpenAI API) like the Ryzen 7 in China (vault minipc-china).
+step "3/5 llama.cpp + ${MODEL_REPO}:${MODEL_QUANT}"
+# An earlier version of this script used Ollama: stop it so it holds no RAM or port.
+if systemctl list-unit-files ollama.service >/dev/null 2>&1 && systemctl is-enabled --quiet ollama 2>/dev/null; then
+  systemctl disable --now ollama >/dev/null 2>&1 || true
+  echo "Ollama stopped and disabled (replaced by llama.cpp)"
 fi
-install -d /etc/systemd/system/ollama.service.d
-cat > /etc/systemd/system/ollama.service.d/mini.conf <<'EOF'
+wait_apt
+$APT install -y -q build-essential cmake git libcurl4-openssl-dev libssl-dev >/dev/null
+SRC=/opt/llama.cpp/src
+if [ -d "$SRC/.git" ]; then git -C "$SRC" fetch -q --depth 1 origin master && git -C "$SRC" reset -q --hard origin/master
+else rm -rf "$SRC"; git clone -q --depth 1 https://github.com/ggml-org/llama.cpp "$SRC"; fi
+LLAMA_REV=$(git -C "$SRC" rev-parse --short HEAD)
+if [ "$(cat /opt/llama.cpp/built-rev 2>/dev/null)" != "$LLAMA_REV" ] || [ ! -x /opt/llama.cpp/bin/llama-server ]; then
+  echo "Building llama.cpp ${LLAMA_REV} for this CPU (5-15 min)..."
+  cmake -S "$SRC" -B "$SRC/build" -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release >/dev/null
+  cmake --build "$SRC/build" --config Release -j"$(nproc)" --target llama-server llama-cli >/dev/null
+  install -d /opt/llama.cpp/bin
+  install -m 755 "$SRC/build/bin/llama-server" "$SRC/build/bin/llama-cli" /opt/llama.cpp/bin/
+  echo "$LLAMA_REV" > /opt/llama.cpp/built-rev
+fi
+
+id llama >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -U -m -d /var/lib/llama llama
+install -d -o llama -g llama /var/lib/llama/cache
+THREADS=$(lscpu -p=CORE 2>/dev/null | grep -v "^#" | sort -u | wc -l); [ "$THREADS" -gt 0 ] || THREADS=$(nproc)  # physical cores: SMT threads slow llama.cpp down
+# Non-thinking defaults (thinking costs 2-6x the tokens on CPU); a request can still ask for more.
+cat > /etc/systemd/system/llama-server.service <<EOF
+[Unit]
+Description=llama.cpp server (Qwen4, OpenAI API on 127.0.0.1:${LLAMA_PORT})
+After=network-online.target
+Wants=network-online.target
+
 [Service]
-Environment="OLLAMA_HOST=127.0.0.1:11434"
-Environment="OLLAMA_NUM_PARALLEL=1"
-Environment="OLLAMA_MAX_LOADED_MODELS=1"
-Environment="OLLAMA_CONTEXT_LENGTH=16384"
-Environment="OLLAMA_KEEP_ALIVE=-1"
-Environment="OLLAMA_FLASH_ATTENTION=1"
-Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
+User=llama
+Group=llama
+Environment=HOME=/var/lib/llama
+Environment=LLAMA_CACHE=/var/lib/llama/cache
+ExecStart=/opt/llama.cpp/bin/llama-server -hf ${MODEL_REPO}:${MODEL_QUANT} --alias ${MODEL_ALIAS} \\
+  --host 127.0.0.1 --port ${LLAMA_PORT} --jinja --ctx-size 16384 --parallel 1 --threads ${THREADS} \\
+  --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \\
+  --reasoning off --temp 0.7 --top-p 0.8 --top-k 20 --min-p 0.0 --presence-penalty 1.5
+Restart=always
+RestartSec=10
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target
 EOF
-systemctl daemon-reload; systemctl enable ollama >/dev/null; systemctl restart ollama
-for _ in $(seq 1 30); do curl -fs http://127.0.0.1:11434/api/version >/dev/null && break; sleep 1; done
+systemctl daemon-reload; systemctl enable llama-server >/dev/null
+
 TPS=""
-if [ "${SKIP_MODEL:-0}" = 1 ]; then warn "SKIP_MODEL=1: no model"
+if [ "${SKIP_MODEL:-0}" = 1 ]; then warn "SKIP_MODEL=1: llama-server installed but not started"
 else
-  DISK_FREE=$(df -BG --output=avail /usr/share/ollama 2>/dev/null | tail -1 | tr -dc 0-9 || df -BG --output=avail / | tail -1 | tr -dc 0-9)
-  [ "$RAM_GB" -ge 28 ] || warn "RAM ${RAM_GB} GB: Qwen4 Q4 needs ~24 GB free; try MODEL=hf.co/unsloth/Qwen4-35B-A3B-GGUF:UD-Q3_K_XL"
-  [ "${DISK_FREE:-0}" -ge 30 ] || die "only ${DISK_FREE} GB disk free, the model needs ~25 GB"
-  ollama pull "$MODEL"
+  DISK_FREE=$(df -BG --output=avail /var/lib/llama | tail -1 | tr -dc 0-9)
+  [ "$RAM_GB" -ge 28 ] || warn "RAM ${RAM_GB} GB: Q4 needs ~21-25 GB; try MODEL_QUANT=UD-Q3_K_XL (17-19 GB)"
+  [ "${DISK_FREE:-0}" -ge 45 ] || die "only ${DISK_FREE} GB disk free, ${MODEL_QUANT} needs ~40 GB (weights + engram)"
+  systemctl restart llama-server
+  echo "Downloading ${MODEL_QUANT} (~35 GB) and loading it; progress below every 30 s (Ctrl+C is safe: run again to resume)."
+  for i in $(seq 1 720); do   # up to 6 h on a slow line
+    curl -fs "http://127.0.0.1:${LLAMA_PORT}/health" 2>/dev/null | grep -q '"ok"' && break
+    systemctl is-active --quiet llama-server || { journalctl -u llama-server -n 20 --no-pager; die "llama-server stopped: see the log above"; }
+    [ $((i % 6)) = 0 ] && echo "   $(du -sh /var/lib/llama/cache 2>/dev/null | cut -f1) downloaded / loading..."
+    sleep 5
+  done
+  curl -fs "http://127.0.0.1:${LLAMA_PORT}/health" | grep -q '"ok"' || die "llama-server not ready after 6 h"
   step "Speed test (one 300-token answer)"
-  OUT=$(curl -fs --max-time 900 http://127.0.0.1:11434/api/generate -d "$(jq -n --arg m "$MODEL" \
-    '{model:$m, prompt:"Jelaskan cara kerja antrian Redis dalam 250 kata, bahasa Indonesia.", stream:false, think:false, options:{num_predict:300}}')" || true)
-  TPS=$(jq -r 'if .eval_duration then (.eval_count / (.eval_duration/1e9) * 10 | floor / 10) else empty end' <<<"$OUT" 2>/dev/null || true)
-  [ -n "$TPS" ] && echo -e "Qwen4: ${B}${TPS} tok/s${N}" || warn "speed test failed: ollama run $MODEL --verbose"
+  OUT=$(curl -fs --max-time 900 "http://127.0.0.1:${LLAMA_PORT}/completion" -H 'content-type: application/json' \
+    -d '{"prompt":"Jelaskan cara kerja antrian Redis dalam 250 kata, bahasa Indonesia.\n","n_predict":300,"cache_prompt":false}' || true)
+  TPS=$(jq -r '.timings.predicted_per_second // empty | . * 10 | floor / 10' <<<"$OUT" 2>/dev/null || true)
+  [ -n "$TPS" ] && echo -e "Qwen4: ${B}${TPS} tok/s${N}" || warn "speed test failed: journalctl -u llama-server -n 50"
 fi
 
 # ---------- 4. Redis (shared, outbound only) ----------
@@ -174,7 +212,7 @@ else warn "REDIS_URL not given: skipped (phase 2 needs it)"; fi
 # ---------- 5. record + summary ----------
 step "5/5 Summary"
 jq --arg ip "${TS_IP:-}" --arg tn "${TS_NAME:-}" --arg tags "${TAGS:-}" --arg m "$MODEL" --arg tps "${TPS:-}" --arg r "$REDIS_OK" \
-  '. + {tailscaleIp:$ip, tailscaleName:$tn, tailscaleTags:$tags, model:$m, tokPerSec:($tps|tonumber? // null), redis:$r}' \
+  '. + {tailscaleIp:$ip, tailscaleName:$tn, tailscaleTags:$tags, engine:"llama.cpp", modelUrl:"http://127.0.0.1:8001", modelAlias:"qwen4", model:$m, tokPerSec:($tps|tonumber? // null), redis:$r}' \
   /etc/nodeagent/identity.json > /etc/nodeagent/identity.json.new && mv /etc/nodeagent/identity.json.new /etc/nodeagent/identity.json
 chmod 600 /etc/nodeagent/identity.json
 echo -e "
