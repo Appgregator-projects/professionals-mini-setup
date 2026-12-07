@@ -12,7 +12,7 @@
 #                (hidden, never in shell history); Enter there = login link + QR instead.
 #   REDIS_URL    shared Redis (from the vault). Only tested and stored root-only for phase 2; never printed.
 #   MEMBER       who this PC belongs to (e.g. rifqy). Not given: asked on the terminal.
-#                Tailscale name = <member>-<serial> so people see the owner; hostname and nodeId stay the serial
+#                Tailscale name = prof-pcmini-<member>-<serial> so people see the owner; hostname and nodeId stay the serial
 #                (the queue uses the nodeId, so a PC changing hands only needs a Tailscale relabel).
 #   MODEL        Ollama tag, default the Unsloth Qwen4 GGUF that fits 32 GB.
 #   SKIP_MODEL=1 skip the ~20 GB download.
@@ -51,7 +51,7 @@ MEMBER=${MEMBER:-$OLD_MEMBER}
 if [ -z "$MEMBER" ] && [ -r /dev/tty ]; then
   read -rp "Nama member pemilik PC ini (contoh: rifqy): " MEMBER < /dev/tty || true
 fi
-MEMBER=$(clean "${MEMBER:-}")
+MEMBER=$(clean "${MEMBER:-}" | cut -c1-20 | sed 's/-$//')  # short enough that the serial is never cut from the 63-char name
 [ -n "$MEMBER" ] && echo -e "Member: ${B}${MEMBER}${N}" || warn "no member name: set it later with MEMBER=<name> and run again"
 hostnamectl set-hostname "$SERIAL"
 if grep -q '^127\.0\.1\.1' /etc/hosts; then sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t${SERIAL}/" /etc/hosts
@@ -68,8 +68,9 @@ jq -n --arg s "$SERIAL" --arg mem "$MEMBER" --arg src "$SOURCE" --arg ps "$PRODU
   > /etc/nodeagent/identity.json
 chmod 600 /etc/nodeagent/identity.json
 
-# ---------- 2. Tailscale, named <member>-<serial> ----------
-TS_WANT=$(clean "${MEMBER:+${MEMBER}-}${SERIAL}")
+# ---------- 2. Tailscale, named prof-pcmini-<member>-<serial> ----------
+TS_PREFIX=prof-pcmini
+TS_WANT=$(clean "${TS_PREFIX}-${MEMBER:+${MEMBER}-}${SERIAL}")
 step "2/5 Tailscale (name: ${TS_WANT})"
 command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
 systemctl enable --now tailscaled >/dev/null

@@ -12,7 +12,7 @@ It asks for the Tailscale auth key with hidden input (paste it, press Enter), so
 
 What it does (idempotent, safe to run again):
 
-1. **Name = serial number, plus the member.** Asks who owns the PC (e.g. `rifqy`). Tailscale name = `<member>-<serial>` (e.g. `rifqy-lxymnn520263388`); hostname and nodeId stay the serial, so a PC changing hands only needs `MEMBER=<new>` and a rerun.
+1. **Name = serial number, plus the member.** Asks who owns the PC (e.g. `rifqy`). Tailscale name = `prof-pcmini-<member>-<serial>` (e.g. `prof-pcmini-rifqy-lxymqr720269827`); hostname and nodeId stay the serial, so a PC changing hands only needs `MEMBER=<new>` and a rerun.
     Reads the DMI serial (placeholder serials such as "Default string" are refused; then `mini-<uuid12>`). Hostname, nodeId and Tailscale name all become that serial.
 2. **Tailscale** with `--ssh`, joined with the `tag:node` auth key. Without `TS_AUTHKEY` it shows a login link + QR.
 3. **Ollama + Qwen4** (`hf.co/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M`, ~20 GB), tuned for CPU, then a tok/s test.
