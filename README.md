@@ -1,5 +1,7 @@
 # professionals-mini-setup
 
+Fresh Ubuntu Server without curl? `sudo apt update && sudo apt install -y curl` first.
+
 Installer for Professionals AI mini servers (Ryzen 7, 32 GB, Ubuntu). One line on a fresh mini PC:
 
 ```bash
@@ -10,13 +12,14 @@ It asks for the Tailscale auth key with hidden input (paste it, press Enter), so
 
 What it does (idempotent, safe to run again):
 
-1. **Name = serial number.** Reads the DMI serial (placeholder serials such as "Default string" are refused; then `mini-<uuid12>`). Hostname, nodeId and Tailscale name all become that serial.
+1. **Name = serial number, plus the member.** Asks who owns the PC (e.g. `rifqy`) and stores it next to the serial; the name itself stays the serial so a PC can change hands without a rename.
+    Reads the DMI serial (placeholder serials such as "Default string" are refused; then `mini-<uuid12>`). Hostname, nodeId and Tailscale name all become that serial.
 2. **Tailscale** with `--ssh`, joined with the `tag:node` auth key. Without `TS_AUTHKEY` it shows a login link + QR.
 3. **Ollama + Qwen4** (`hf.co/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M`, ~20 GB), tuned for CPU, then a tok/s test.
 4. **Redis** PING when `REDIS_URL` is given (stored root-only for phase 2).
 5. Writes `/etc/nodeagent/identity.json` (serial, Tailscale name/IP, CPU, RAM, model, tok/s; no secrets).
 
-Options (env, after `sudo`): `TS_AUTHKEY` (skips the prompt), `REDIS_URL`, `MODEL=<ollama tag>`, `SKIP_MODEL=1`.
+Options (env, after `sudo`): `MEMBER=rifqy` and `TS_AUTHKEY` (skip their prompts), `REDIS_URL`, `MODEL=<ollama tag>`, `SKIP_MODEL=1`.
 
 **This repo is public: never commit a key, token or Redis URL here.** Pass them as env when running.
 
