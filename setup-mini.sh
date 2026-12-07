@@ -81,10 +81,12 @@ fi
 if tailscale status >/dev/null 2>&1; then
   tailscale set --hostname="$TS_WANT" --ssh   # already logged in: just rename
 elif [ -n "${TS_AUTHKEY:-}" ]; then
-  tailscale up --authkey="$TS_AUTHKEY" --hostname="$TS_WANT" --ssh
+  tailscale up --authkey="$TS_AUTHKEY" --hostname="$TS_WANT" --ssh --advertise-tags=tag:node
 else
-  echo "Open the link (or scan the QR) and log in with the Professionals Tailscale account:"
-  tailscale up --hostname="$TS_WANT" --ssh --qr
+  # QR login: the tag is requested too, so the device lands as tag:node (no key expiry) as long as the
+  # person who logs in owns tag:node in the policy (tagOwners: admins, Faizal, Rifqy).
+  echo "Open the link (or scan the QR) and log in with the Professionals Tailscale account (tailnet faizal.edrus@gmail.com):"
+  tailscale up --hostname="$TS_WANT" --ssh --advertise-tags=tag:node --qr
 fi
 TS_IP=$(tailscale ip -4 2>/dev/null | head -1 || true)
 # The admin shows the MagicDNS label, and a rename takes a few seconds to come back from the control server.
@@ -93,7 +95,7 @@ TS_NAME=$(ts_name)
 for _ in $(seq 1 15); do [ "$TS_NAME" = "$TS_WANT" ] && break; sleep 2; TS_NAME=$(ts_name); done
 [ "$TS_NAME" = "$TS_WANT" ] || warn "Tailscale name is '$TS_NAME', expected '$TS_WANT': in the admin, Machines -> $TS_NAME -> ... -> Edit machine name -> turn on 'Auto-generate from OS hostname' (or type $TS_WANT); remove any old device that already holds $TS_WANT"
 TAGS=$(tailscale status --json 2>/dev/null | jq -r '(.Self.Tags // []) | join(",")')
-[ -n "$TAGS" ] || warn "no tag on this device: in the admin, Machines → $SERIAL → Edit ACL tags → tag:node (stops key expiry)"
+[ -n "$TAGS" ] || warn "no tag on this device (joined before tags were requested): in the admin, Machines -> $TS_NAME -> ... -> Edit ACL tags -> tag:node (stops key expiry). Only needed once."
 
 # ---------- 3. Ollama + Qwen4 ----------
 step "3/5 Ollama + ${MODEL}"
