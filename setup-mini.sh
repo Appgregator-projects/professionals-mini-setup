@@ -11,8 +11,9 @@
 #   TS_AUTHKEY   reusable, pre-approved, tag:node auth key (from the vault). Not given: asked on the terminal
 #                (hidden, never in shell history); Enter there = login link + QR instead.
 #   REDIS_URL    shared Redis (from the vault). Only tested and stored root-only for phase 2; never printed.
-#   MEMBER       who this PC belongs to (e.g. rifqy). Not given: asked on the terminal. Stored, never in the hostname
-#                (the name stays the serial, so a PC can change hands without renaming anything).
+#   MEMBER       who this PC belongs to (e.g. rifqy). Not given: asked on the terminal.
+#                Tailscale name = <member>-<serial> so people see the owner; hostname and nodeId stay the serial
+#                (the queue uses the nodeId, so a PC changing hands only needs a Tailscale relabel).
 #   MODEL        Ollama tag, default the Unsloth Qwen4 GGUF that fits 32 GB.
 #   SKIP_MODEL=1 skip the ~20 GB download.
 set -euo pipefail
@@ -67,8 +68,9 @@ jq -n --arg s "$SERIAL" --arg mem "$MEMBER" --arg src "$SOURCE" --arg ps "$PRODU
   > /etc/nodeagent/identity.json
 chmod 600 /etc/nodeagent/identity.json
 
-# ---------- 2. Tailscale, named after the serial ----------
-step "2/5 Tailscale (name: ${SERIAL})"
+# ---------- 2. Tailscale, named <member>-<serial> ----------
+TS_WANT=$(clean "${MEMBER:+${MEMBER}-}${SERIAL}")
+step "2/5 Tailscale (name: ${TS_WANT})"
 command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
 systemctl enable --now tailscaled >/dev/null
 # Ask for the key on the terminal (hidden) instead of the command line, so it never lands in shell history.
@@ -77,16 +79,16 @@ if [ -z "${TS_AUTHKEY:-}" ] && ! tailscale status >/dev/null 2>&1 && [ -r /dev/t
   echo
 fi
 if tailscale status >/dev/null 2>&1; then
-  tailscale set --hostname="$SERIAL" --ssh   # already logged in: just rename
+  tailscale set --hostname="$TS_WANT" --ssh   # already logged in: just rename
 elif [ -n "${TS_AUTHKEY:-}" ]; then
-  tailscale up --authkey="$TS_AUTHKEY" --hostname="$SERIAL" --ssh
+  tailscale up --authkey="$TS_AUTHKEY" --hostname="$TS_WANT" --ssh
 else
   echo "Open the link (or scan the QR) and log in with the Professionals Tailscale account:"
-  tailscale up --hostname="$SERIAL" --ssh --qr
+  tailscale up --hostname="$TS_WANT" --ssh --qr
 fi
 TS_IP=$(tailscale ip -4 2>/dev/null | head -1 || true)
 TS_NAME=$(tailscale status --json 2>/dev/null | jq -r '.Self.HostName // empty')
-[ "$TS_NAME" = "$SERIAL" ] || warn "Tailscale name is '$TS_NAME', expected '$SERIAL' (another device may hold it: remove the old one in the admin)"
+[ "$TS_NAME" = "$TS_WANT" ] || warn "Tailscale name is '$TS_NAME', expected '$TS_WANT' (another device may hold it: remove the old one in the admin)"
 TAGS=$(tailscale status --json 2>/dev/null | jq -r '(.Self.Tags // []) | join(",")')
 [ -n "$TAGS" ] || warn "no tag on this device: in the admin, Machines → $SERIAL → Edit ACL tags → tag:node (stops key expiry)"
 
@@ -145,6 +147,6 @@ echo -e "
   Model           : ${MODEL}  ${TPS:+(${TPS} tok/s)}
   Redis           : ${REDIS_OK}
   Saved           : /etc/nodeagent/identity.json
-  SSH from laptop : ssh ${SUDO_USER:-user}@${SERIAL}
+  SSH from laptop : ssh ${SUDO_USER:-user}@${TS_NAME:-$TS_WANT}
 "
 echo "Send 'sudo cat /etc/nodeagent/identity.json' to the team (no secrets in it)."
