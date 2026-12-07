@@ -11,6 +11,8 @@
 #   TS_AUTHKEY   reusable, pre-approved, tag:node auth key (from the vault). Not given: asked on the terminal
 #                (hidden, never in shell history); Enter there = login link + QR instead.
 #   REDIS_URL    shared Redis (from the vault). Only tested and stored root-only for phase 2; never printed.
+#   MEMBER       who this PC belongs to (e.g. rifqy). Not given: asked on the terminal. Stored, never in the hostname
+#                (the name stays the serial, so a PC can change hands without renaming anything).
 #   MODEL        Ollama tag, default the Unsloth Qwen4 GGUF that fits 32 GB.
 #   SKIP_MODEL=1 skip the ~20 GB download.
 set -euo pipefail
@@ -42,6 +44,14 @@ if [ -z "$SERIAL" ]; then
   warn "no real serial on this board, using $SERIAL (from product_uuid). Write it on a sticker on the PC."
 fi
 echo -e "Serial: ${B}${SERIAL}${N} (from ${SOURCE})"
+# Member: kept from the last run unless MEMBER is given; asked when unknown.
+OLD_MEMBER=$(jq -r '.member // empty' /etc/nodeagent/identity.json 2>/dev/null || true)
+MEMBER=${MEMBER:-$OLD_MEMBER}
+if [ -z "$MEMBER" ] && [ -r /dev/tty ]; then
+  read -rp "Nama member pemilik PC ini (contoh: rifqy): " MEMBER < /dev/tty || true
+fi
+MEMBER=$(clean "${MEMBER:-}")
+[ -n "$MEMBER" ] && echo -e "Member: ${B}${MEMBER}${N}" || warn "no member name: set it later with MEMBER=<name> and run again"
 hostnamectl set-hostname "$SERIAL"
 if grep -q '^127\.0\.1\.1' /etc/hosts; then sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t${SERIAL}/" /etc/hosts
 else printf '127.0.1.1\t%s\n' "$SERIAL" >> /etc/hosts; fi
@@ -51,9 +61,9 @@ CPU=$(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2; exit}')
 install -d -m 700 /etc/nodeagent
 $APT update -q >/dev/null
 $APT install -y -q curl jq ca-certificates redis-tools >/dev/null
-jq -n --arg s "$SERIAL" --arg src "$SOURCE" --arg ps "$PRODUCT_SERIAL" --arg bs "$BOARD_SERIAL" --arg u "$UUID" \
+jq -n --arg s "$SERIAL" --arg mem "$MEMBER" --arg src "$SOURCE" --arg ps "$PRODUCT_SERIAL" --arg bs "$BOARD_SERIAL" --arg u "$UUID" \
       --arg v "$(dmi sys_vendor)" --arg p "$(dmi product_name)" --arg cpu "$CPU" --argjson ram "$RAM_GB" --arg at "$(date -Iseconds)" \
-  '{nodeId:$s, serial:$s, serialSource:$src, productSerial:$ps, boardSerial:$bs, hardwareId:$u, vendor:$v, product:$p, cpu:$cpu, ramGb:$ram, setupAt:$at}' \
+  '{nodeId:$s, serial:$s, member:$mem, serialSource:$src, productSerial:$ps, boardSerial:$bs, hardwareId:$u, vendor:$v, product:$p, cpu:$cpu, ramGb:$ram, setupAt:$at}' \
   > /etc/nodeagent/identity.json
 chmod 600 /etc/nodeagent/identity.json
 
@@ -129,6 +139,7 @@ jq --arg ip "${TS_IP:-}" --arg tn "${TS_NAME:-}" --arg tags "${TAGS:-}" --arg m 
 chmod 600 /etc/nodeagent/identity.json
 echo -e "
   Serial / nodeId : ${B}${SERIAL}${N}  (${SOURCE})
+  Member          : ${B}${MEMBER:-(belum diisi)}${N}
   Tailscale       : ${TS_NAME:-?}  ${TS_IP:-?}  tags: ${TAGS:-none}
   CPU / RAM       : ${CPU} / ${RAM_GB} GB
   Model           : ${MODEL}  ${TPS:+(${TPS} tok/s)}
