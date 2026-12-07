@@ -26,7 +26,7 @@ What it does (idempotent, safe to run again):
 4. **Redis** PING when `REDIS_URL` is given (stored root-only for phase 2).
 5. Writes `/etc/nodeagent/identity.json` (serial, Tailscale name/IP, CPU, RAM, model, tok/s; no secrets).
 
-Options (env, after `sudo`): `ROLE=ai` (default, Qwen4) or `ROLE=vm` (Docker + gVisor sandboxes, no model), `MEMBER=rifqy` and `TS_AUTHKEY` (skip their prompts), `REDIS_URL`, `MODEL_QUANT=UD-Q3_K_XL` (less RAM), `SKIP_MODEL=1`.
+Options (env, after `sudo`): `ROLE=ai` (default, Qwen4) or `ROLE=vm` (Docker + gVisor sandboxes, no model), `MEMBER=rifqy` and `TS_AUTHKEY` (skip their prompts), `REDIS_URL`, `MODEL_QUANT=UD-Q3_K_XL` (less RAM), `LLAMA_UPDATE=1` (rebuild llama.cpp from master; reruns otherwise keep it), `SKIP_MODEL=1`.
 
 **This repo is public: never commit a key, token or Redis URL here.** Pass them as env when running.
 

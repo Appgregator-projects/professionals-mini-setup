@@ -156,8 +156,9 @@ fi
 wait_apt
 $APT install -y -q build-essential cmake git libcurl4-openssl-dev libssl-dev >/dev/null
 SRC=/opt/llama.cpp/src
-if [ -d "$SRC/.git" ]; then git -C "$SRC" fetch -q --depth 1 origin master && git -C "$SRC" reset -q --hard origin/master
-else rm -rf "$SRC"; git clone -q --depth 1 https://github.com/ggml-org/llama.cpp "$SRC"; fi
+# A rerun (rename, new member) must not rebuild for 5-15 min: llama.cpp is only updated with LLAMA_UPDATE=1.
+if [ ! -d "$SRC/.git" ]; then rm -rf "$SRC"; git clone -q --depth 1 https://github.com/ggml-org/llama.cpp "$SRC"
+elif [ "${LLAMA_UPDATE:-0}" = 1 ]; then git -C "$SRC" fetch -q --depth 1 origin master && git -C "$SRC" reset -q --hard origin/master; fi
 LLAMA_REV=$(git -C "$SRC" rev-parse --short HEAD)
 if [ "$(cat /opt/llama.cpp/built-rev 2>/dev/null)" != "$LLAMA_REV" ] || [ ! -x /opt/llama.cpp/bin/llama-server ]; then
   echo "Building llama.cpp ${LLAMA_REV} for this CPU (5-15 min)..."
@@ -172,7 +173,8 @@ id llama >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -U -m -d /var/lib/ll
 install -d -o llama -g llama /var/lib/llama/cache
 THREADS=$(lscpu -p=CORE 2>/dev/null | grep -v "^#" | sort -u | wc -l); [ "$THREADS" -gt 0 ] || THREADS=$(nproc)  # physical cores: SMT threads slow llama.cpp down
 # Non-thinking defaults (thinking costs 2-6x the tokens on CPU); a request can still ask for more.
-cat > /etc/systemd/system/llama-server.service <<EOF
+UNIT=/etc/systemd/system/llama-server.service
+cat > "$UNIT.new" <<EOF
 [Unit]
 Description=llama.cpp server (Qwen4, OpenAI API on 127.0.0.1:${LLAMA_PORT})
 After=network-online.target
@@ -194,6 +196,7 @@ TimeoutStartSec=infinity
 [Install]
 WantedBy=multi-user.target
 EOF
+if cmp -s "$UNIT.new" "$UNIT"; then rm -f "$UNIT.new"; UNIT_CHANGED=0; else mv "$UNIT.new" "$UNIT"; UNIT_CHANGED=1; fi
 systemctl daemon-reload; systemctl enable llama-server >/dev/null
 
 if [ "${SKIP_MODEL:-0}" = 1 ]; then warn "SKIP_MODEL=1: llama-server installed but not started"
@@ -201,8 +204,13 @@ else
   DISK_FREE=$(df -BG --output=avail /var/lib/llama | tail -1 | tr -dc 0-9)
   [ "$RAM_GB" -ge 28 ] || warn "RAM ${RAM_GB} GB: Q4 needs ~21-25 GB; try MODEL_QUANT=UD-Q3_K_XL (17-19 GB)"
   [ "${DISK_FREE:-0}" -ge 45 ] || die "only ${DISK_FREE} GB disk free, ${MODEL_QUANT} needs ~40 GB (weights + engram)"
-  systemctl restart llama-server
-  echo "Downloading ${MODEL_QUANT} (~35 GB) and loading it; progress below every 30 s (Ctrl+C is safe: run again to resume)."
+  # Already serving with this exact unit: leave it running (a restart reloads ~24 GB, 1-3 min).
+  if [ "${UNIT_CHANGED:-1}" = 1 ] || ! curl -fs "http://127.0.0.1:${LLAMA_PORT}/health" 2>/dev/null | grep -q '"ok"'; then
+    systemctl restart llama-server
+    echo "Downloading ${MODEL_QUANT} (~35 GB) if needed and loading it; progress every 30 s (Ctrl+C is safe: run again to resume)."
+  else
+    echo "llama-server already running ${MODEL_QUANT}: kept as is"
+  fi
   for i in $(seq 1 720); do   # up to 6 h on a slow line
     curl -fs "http://127.0.0.1:${LLAMA_PORT}/health" 2>/dev/null | grep -q '"ok"' && break
     systemctl is-active --quiet llama-server || { journalctl -u llama-server -n 20 --no-pager; die "llama-server stopped: see the log above"; }
