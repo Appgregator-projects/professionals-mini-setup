@@ -1,0 +1,23 @@
+# professionals-mini-setup
+
+Installer for Professionals AI mini servers (Ryzen 7, 32 GB, Ubuntu). One line on a fresh mini PC:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Appgregator-projects/professionals-mini-setup/main/setup-mini.sh | sudo bash
+```
+
+It asks for the Tailscale auth key with hidden input (paste it, press Enter), so the key never lands in shell history.
+
+What it does (idempotent, safe to run again):
+
+1. **Name = serial number.** Reads the DMI serial (placeholder serials such as "Default string" are refused; then `mini-<uuid12>`). Hostname, nodeId and Tailscale name all become that serial.
+2. **Tailscale** with `--ssh`, joined with the `tag:node` auth key. Without `TS_AUTHKEY` it shows a login link + QR.
+3. **Ollama + Qwen4** (`hf.co/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M`, ~20 GB), tuned for CPU, then a tok/s test.
+4. **Redis** PING when `REDIS_URL` is given (stored root-only for phase 2).
+5. Writes `/etc/nodeagent/identity.json` (serial, Tailscale name/IP, CPU, RAM, model, tok/s; no secrets).
+
+Options (env, after `sudo`): `TS_AUTHKEY` (skips the prompt), `REDIS_URL`, `MODEL=<ollama tag>`, `SKIP_MODEL=1`.
+
+**This repo is public: never commit a key, token or Redis URL here.** Pass them as env when running.
+
+Source of truth: `image/mini/setup-mini.sh` in `Appgregator-projects/professionals-server-container` (private). This repo is a public mirror of that one file.
