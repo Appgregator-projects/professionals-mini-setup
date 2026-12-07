@@ -87,14 +87,28 @@ else
   tailscale up --hostname="$TS_WANT" --ssh --qr
 fi
 TS_IP=$(tailscale ip -4 2>/dev/null | head -1 || true)
-TS_NAME=$(tailscale status --json 2>/dev/null | jq -r '.Self.HostName // empty')
-[ "$TS_NAME" = "$TS_WANT" ] || warn "Tailscale name is '$TS_NAME', expected '$TS_WANT' (another device may hold it: remove the old one in the admin)"
+# The admin shows the MagicDNS label, and a rename takes a few seconds to come back from the control server.
+ts_name() { tailscale status --json 2>/dev/null | jq -r '(.Self.DNSName // "" | split(".")[0]) as $d | if $d != "" then $d else (.Self.HostName // "") end'; }
+TS_NAME=$(ts_name)
+for _ in $(seq 1 15); do [ "$TS_NAME" = "$TS_WANT" ] && break; sleep 2; TS_NAME=$(ts_name); done
+[ "$TS_NAME" = "$TS_WANT" ] || warn "Tailscale name is '$TS_NAME', expected '$TS_WANT': in the admin, Machines -> $TS_NAME -> ... -> Edit machine name -> turn on 'Auto-generate from OS hostname' (or type $TS_WANT); remove any old device that already holds $TS_WANT"
 TAGS=$(tailscale status --json 2>/dev/null | jq -r '(.Self.Tags // []) | join(",")')
 [ -n "$TAGS" ] || warn "no tag on this device: in the admin, Machines → $SERIAL → Edit ACL tags → tag:node (stops key expiry)"
 
 # ---------- 3. Ollama + Qwen4 ----------
 step "3/5 Ollama + ${MODEL}"
-command -v ollama >/dev/null || curl -fsSL https://ollama.com/install.sh | sh
+# A run interrupted mid-install can leave the binary without its systemd unit: install again in that case.
+has_unit() { systemctl cat ollama.service >/dev/null 2>&1; }
+if ! command -v ollama >/dev/null || ! has_unit; then curl -fsSL https://ollama.com/install.sh | sh; fi
+# Still no unit (the installer skipped systemd): write the standard one.
+if ! has_unit; then
+  warn "ollama.service missing after install: creating it"
+  id ollama >/dev/null 2>&1 || useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama
+  printf '%s\n' "[Unit]" "Description=Ollama Service" "After=network-online.target" "" \
+    "[Service]" "ExecStart=$(command -v ollama) serve" "User=ollama" "Group=ollama" "Restart=always" "RestartSec=3" \
+    "Environment=\"PATH=/usr/local/bin:/usr/bin:/bin\"" "" "[Install]" "WantedBy=multi-user.target" \
+    > /etc/systemd/system/ollama.service
+fi
 install -d /etc/systemd/system/ollama.service.d
 cat > /etc/systemd/system/ollama.service.d/mini.conf <<'EOF'
 [Service]
