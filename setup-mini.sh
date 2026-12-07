@@ -141,7 +141,7 @@ else rm -rf "$SRC"; git clone -q --depth 1 https://github.com/ggml-org/llama.cpp
 LLAMA_REV=$(git -C "$SRC" rev-parse --short HEAD)
 if [ "$(cat /opt/llama.cpp/built-rev 2>/dev/null)" != "$LLAMA_REV" ] || [ ! -x /opt/llama.cpp/bin/llama-server ]; then
   echo "Building llama.cpp ${LLAMA_REV} for this CPU (5-15 min)..."
-  cmake -S "$SRC" -B "$SRC/build" -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=ON -DLLAMA_CURL=ON -DCMAKE_BUILD_TYPE=Release >/dev/null
+  cmake -S "$SRC" -B "$SRC/build" -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=ON -DCMAKE_BUILD_TYPE=Release >/dev/null
   cmake --build "$SRC/build" --config Release -j"$(nproc)" --target llama-server llama-cli >/dev/null
   install -d /opt/llama.cpp/bin
   install -m 755 "$SRC/build/bin/llama-server" "$SRC/build/bin/llama-cli" /opt/llama.cpp/bin/
