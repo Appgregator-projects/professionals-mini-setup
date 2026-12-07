@@ -26,6 +26,14 @@ die()  { echo -e "${R}x  $*${N}" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run with sudo"
 export DEBIAN_FRONTEND=noninteractive
 APT="apt-get -o DPkg::Lock::Timeout=600"
+# A fresh Ubuntu runs unattended-upgrades for 5-15 min; the Tailscale/Ollama installers call apt without waiting.
+wait_apt() {
+  local n=0
+  while fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock >/dev/null 2>&1; do
+    [ $((n % 6)) = 0 ] && echo "   waiting for Ubuntu's automatic updates to finish (apt lock)..."
+    n=$((n + 1)); sleep 10
+  done
+}
 
 # ---------- 1. identity: serial number ----------
 step "1/5 Serial number → hostname"
@@ -60,6 +68,7 @@ else printf '127.0.1.1\t%s\n' "$SERIAL" >> /etc/hosts; fi
 RAM_GB=$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)
 CPU=$(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2; exit}')
 install -d -m 700 /etc/nodeagent
+wait_apt
 $APT update -q >/dev/null
 $APT install -y -q curl jq ca-certificates redis-tools >/dev/null
 jq -n --arg s "$SERIAL" --arg mem "$MEMBER" --arg src "$SOURCE" --arg ps "$PRODUCT_SERIAL" --arg bs "$BOARD_SERIAL" --arg u "$UUID" \
@@ -72,6 +81,7 @@ chmod 600 /etc/nodeagent/identity.json
 TS_PREFIX=prof-pcmini
 TS_WANT=$(clean "${TS_PREFIX}-${MEMBER:+${MEMBER}-}${SERIAL}")
 step "2/5 Tailscale (name: ${TS_WANT})"
+wait_apt
 command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
 systemctl enable --now tailscaled >/dev/null
 # Ask for the key on the terminal (hidden) instead of the command line, so it never lands in shell history.
@@ -102,6 +112,7 @@ TAGS=$(tailscale status --json 2>/dev/null | jq -r '(.Self.Tags // []) | join(",
 step "3/5 Ollama + ${MODEL}"
 # A run interrupted mid-install can leave the binary without its systemd unit: install again in that case.
 has_unit() { systemctl cat ollama.service >/dev/null 2>&1; }
+wait_apt
 if ! command -v ollama >/dev/null || ! has_unit; then curl -fsSL https://ollama.com/install.sh | sh; fi
 # Still no unit (the installer skipped systemd): write the standard one.
 if ! has_unit; then

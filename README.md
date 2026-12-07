@@ -1,6 +1,6 @@
 # professionals-mini-setup
 
-Fresh Ubuntu Server without curl? `sudo apt update && sudo apt install -y curl` first.
+Fresh Ubuntu Server without curl? `sudo apt-get -o DPkg::Lock::Timeout=900 update && sudo apt-get -o DPkg::Lock::Timeout=900 install -y curl` first (the timeout waits for Ubuntu's automatic updates instead of failing on the dpkg lock).
 
 Installer for Professionals AI mini servers (Ryzen 7, 32 GB, Ubuntu). One line on a fresh mini PC:
 
