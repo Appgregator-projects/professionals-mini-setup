@@ -26,7 +26,16 @@ die()  { echo -e "${R}x  $*${N}" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run with sudo"
 export DEBIAN_FRONTEND=noninteractive
 APT="apt-get -o DPkg::Lock::Timeout=600"
-# A fresh Ubuntu runs unattended-upgrades for 5-15 min; the Tailscale/Ollama installers call apt without waiting.
+# A fresh Ubuntu runs unattended-upgrades for 5-15 min and holds the apt lock. Pause it for this setup:
+# a stop finishes the package in hand and quits cleanly; the daily apt timer runs the rest later.
+# The actual upgrade run is apt-daily-upgrade.service -> /usr/bin/unattended-upgrade; SIGTERM makes it stop
+# after the package in hand. The timers start it again on schedule.
+if pgrep -f '/usr/bin/unattended-upgrade$|/usr/bin/unattended-upgrade ' >/dev/null 2>&1 || systemctl is-active --quiet apt-daily-upgrade.service apt-daily.service 2>/dev/null; then
+  echo "Pausing Ubuntu's automatic updates for this setup (they resume on their own later)..."
+  systemctl stop apt-daily-upgrade.service apt-daily.service 2>/dev/null || true
+  pkill -TERM -f '/usr/bin/unattended-upgrade( |$)' 2>/dev/null || true
+fi
+# The Tailscale/Ollama installers call apt without a lock timeout: wait until nothing holds it.
 wait_apt() {
   local n=0
   while fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock >/dev/null 2>&1; do
@@ -69,6 +78,7 @@ RAM_GB=$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)
 CPU=$(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2; exit}')
 install -d -m 700 /etc/nodeagent
 wait_apt
+dpkg --configure -a >/dev/null 2>&1 || true   # a stopped upgrade can leave a package half configured
 $APT update -q >/dev/null
 $APT install -y -q curl jq ca-certificates redis-tools >/dev/null
 jq -n --arg s "$SERIAL" --arg mem "$MEMBER" --arg src "$SOURCE" --arg ps "$PRODUCT_SERIAL" --arg bs "$BOARD_SERIAL" --arg u "$UUID" \
