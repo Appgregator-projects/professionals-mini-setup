@@ -4,6 +4,8 @@
 #   ./fleet.sh list                  # show every mini PC (tag:node, name prof-pcmini-*) and whether it is online
 #   ./fleet.sh update [ai|vm|all]    # rerun setup-mini.sh everywhere (keeps member + role, rebuilds only what changed)
 #   ./fleet.sh run [ai|vm|all] '<cmd>'   # any command as root, e.g. './fleet.sh run ai "systemctl is-active llama-server"'
+#   ./fleet.sh status [ai|vm|all]    # per PC: ctx asked by fleet-config.json vs ctx running, ok / deferred / rolled_back
+#   ./fleet.sh sync [ai|vm|all]      # apply fleet-config.json now instead of waiting for the 15-min timer
 #
 # Connects as root through Tailscale SSH, 5 PCs at a time; a log per PC goes to ./fleet-logs/.
 set -euo pipefail
@@ -35,9 +37,27 @@ fanout() { # $1 = role, $2 = command
     then echo "OK    {}"; else echo "FAIL  {}  (see fleet-logs/{}.log)"; fi' <<<"$list"
 }
 
+status() { # $1 = role. Reads /etc/nodeagent/config-status.json (written by node-config-sync) from every PC.
+  local list dir; list=$(hosts "$1" 0)
+  [ -n "$list" ] || { echo "no mini PCs for '$1'"; exit 0; }
+  dir=fleet-logs/status; rm -rf "$dir"; mkdir -p "$dir"
+  awk -F'\t' '$2 == "online" {print $1}' <<<"$list" | xargs -P "$PAR" -I{} sh -c '
+    ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new root@{} \
+      "cat /etc/nodeagent/config-status.json 2>/dev/null || echo {}" > '"$dir"'/{}.json 2>/dev/null || echo "{\"state\":\"ssh-failed\"}" > '"$dir"'/{}.json' || true
+  { printf 'PC\tTARGET\tRUNNING\tSTATE\tLAST CHECK\tMESSAGE\n'
+    while IFS=$'\t' read -r n on _; do
+      if [ "$on" != online ]; then printf '%s\t-\t-\tOFFLINE\t-\t-\n' "$n"; continue; fi
+      jq -r --arg n "$n" '[$n, (.target.ctxSize // "-"), (.applied.ctxSize // "-"),
+        (.state // "no-sync (run: ./fleet.sh update)"), ((.checkedAt // "-") | sub("\\+.*$"; "")), (.message // "-")] | @tsv' \
+        "$dir/$n.json" 2>/dev/null || printf '%s\t-\t-\tbad-status\t-\t-\n' "$n"
+    done <<<"$list"; } | if command -v column >/dev/null; then column -t -s $'\t'; else cat; fi
+}
+
 case "${1:-list}" in
   list)   hosts all 0 ;;
   update) fanout "${2:-all}" "$SETUP" ;;
   run)    [ -n "${3:-}" ] || { echo "usage: $0 run ai|vm|all '<cmd>'" >&2; exit 1; }; fanout "$2" "$3" ;;
-  *)      sed -n 2,9p "$0"; exit 1 ;;
+  status) status "${2:-all}" ;;
+  sync)   fanout "${2:-all}" "systemctl start --no-block node-config-sync.service && echo started" ;;
+  *)      sed -n 2,11p "$0"; exit 1 ;;
 esac

@@ -40,3 +40,26 @@ Source of truth: `image/mini/setup-mini.sh` in `Appgregator-projects/professiona
 ./fleet.sh run ai "systemctl is-active llama-server"
 ```
 Runs as root over Tailscale SSH, 5 PCs at a time, logs in `./fleet-logs/`. Offline PCs are skipped: run it again when they are back.
+
+## Change the context size on every AI PC (fleet-config.json)
+
+Every mini PC runs `node-config-sync` (installed by the setup, timer at boot + every 15 min). It reads
+[`fleet-config.json`](fleet-config.json) from `main` and applies it. Today one setting: `ai.ctxSize` (llama-server `--ctx-size`).
+
+To change it: edit `ai.ctxSize` in a PR, merge. Within ~15 min every online AI PC follows; a PC that was off follows when it boots.
+In a hurry: `./fleet.sh sync`.
+
+Safety:
+- Data only: the PCs never run a script from this repo on their own, only read a number.
+- Allowed values: 8192, 16384, 32768, 65536, 131072. Anything else is ignored (status `error`).
+- Waits while a job or `bench-ctx.sh` is running (status `deferred`).
+- If llama-server does not come back healthy with the new value (e.g. out of RAM), it goes back to the last good value
+  (status `rolled_back`) and does not try that value again until the config changes. Retry by hand: `sudo FORCE=1 node-config-sync`.
+- A PC that hung or lost power while loading the new value is rolled back on the next run.
+
+Check every PC:
+```bash
+./fleet.sh status      # PC, TARGET (from the config), RUNNING, STATE, LAST CHECK, MESSAGE
+```
+Each PC keeps its status in `/etc/nodeagent/config-status.json` (no secrets), ready for the node agent's heartbeat to the console.
+PCs set up before this existed show `no-sync`: run `./fleet.sh update ai` once (no rebuild, no download).
