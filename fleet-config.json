@@ -1,6 +1,6 @@
 {
   "version": 1,
   "ai": {
-    "ctxSize": 32768
+    "ctxSize": 131072
   }
 }

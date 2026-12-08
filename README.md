@@ -57,7 +57,7 @@ Safety:
   (status `rolled_back`) and does not try that value again until the config changes. Retry by hand: `sudo FORCE=1 node-config-sync`.
 - A PC that hung or lost power while loading the new value is rolled back on the next run.
 
-Current value: **32768**. Measured with `bench-ctx.sh` on a Ryzen 7 7735HS / 32 GB (one job, nothing else running):
+Current value: **131072** (Faizal, 8 Dec 2026). Measured with `bench-ctx.sh` on a Ryzen 7 7735HS / 32 GB (one job, nothing else running):
 
 | ctx | Prompt tokens | Prefill tok/s | Wait for first token | Generate tok/s |
 |---|---|---|---|---|
@@ -67,7 +67,7 @@ Current value: **32768**. Measured with `bench-ctx.sh` on a Ryzen 7 7735HS / 32 
 
 `--ctx-size` is a ceiling, not a cost: a short prompt is as fast at 32k as at 16k (first token in seconds, ~9-10 tok/s).
 Only a prompt that really fills the context waits that long. So whatever sends jobs to these PCs needs a timeout of
-at least ~20 min (or a cap on prompt size), and with `--parallel 1` a long job holds that PC for the whole time.
+at least ~20 min at 32k and ~2 h at 128k (or a cap on prompt size), and with `--parallel 1` a long job holds that PC for the whole time.
 
 Check every PC:
 ```bash
