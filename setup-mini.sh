@@ -26,6 +26,10 @@ MODEL_QUANT=${MODEL_QUANT:-UD-Q4_K_M}
 MODEL_ALIAS=qwen4          # the model id the OpenAI API answers to (node agent defaultModel)
 LLAMA_PORT=8001            # 8080 is the node agent's; engine "openai", ollamaUrl http://127.0.0.1:8001
 MODEL="${MODEL_REPO}:${MODEL_QUANT}"
+# Context size: whatever node-config-sync last applied from fleet-config.json (so a rerun keeps it), else 16k.
+LLAMA_CTX=$(sed -n 's/^LLAMA_CTX=\([0-9][0-9]*\)$/\1/p' /etc/nodeagent/llm.env 2>/dev/null | tail -1)
+LLAMA_CTX=${LLAMA_CTX:-16384}
+REPO_RAW=https://raw.githubusercontent.com/Appgregator-projects/professionals-mini-setup/main
 G="\e[32m"; Y="\e[33m"; R="\e[31m"; B="\e[1m"; N="\e[0m"
 step() { echo -e "\n${B}${G}==> $*${N}"; }
 warn() { echo -e "${Y}!  $*${N}"; }
@@ -186,7 +190,7 @@ Group=llama
 Environment=HOME=/var/lib/llama
 Environment=LLAMA_CACHE=/var/lib/llama/cache
 ExecStart=/opt/llama.cpp/bin/llama-server -hf ${MODEL_REPO}:${MODEL_QUANT} --alias ${MODEL_ALIAS} \\
-  --host 127.0.0.1 --port ${LLAMA_PORT} --jinja --ctx-size 16384 --parallel 1 --threads ${THREADS} \\
+  --host 127.0.0.1 --port ${LLAMA_PORT} --jinja --ctx-size ${LLAMA_CTX} --parallel 1 --threads ${THREADS} \\
   --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \\
   --reasoning off --temp 0.7 --top-p 0.8 --top-k 20 --min-p 0.0 --presence-penalty 1.5
 Restart=always
@@ -270,8 +274,43 @@ if [ -n "${REDIS_URL:-}" ]; then
   else REDIS_OK=failed; warn "no PONG from Redis (URL, TLS rediss://, or firewall)"; fi
 else warn "REDIS_URL not given: skipped (phase 2 needs it)"; fi
 
-# ---------- 5. record + summary ----------
-step "5/5 Summary"
+# ---------- 5. config sync + record + summary ----------
+step "5/5 Config sync + summary"
+# node-config-sync pulls fleet-config.json (data only, never a script) at boot and every 15 min, applies it
+# (today: ai.ctxSize) with a rollback, and writes /etc/nodeagent/config-status.json for ./fleet.sh status.
+SYNC=/usr/local/sbin/node-config-sync
+if curl -fsSL --max-time 30 "${REPO_RAW}/node-config-sync.sh?v=$(date +%s)" -o "$SYNC.new" && bash -n "$SYNC.new"; then
+  install -m 755 "$SYNC.new" "$SYNC"; rm -f "$SYNC.new"
+  cat > /etc/systemd/system/node-config-sync.service <<'EOF'
+[Unit]
+Description=Apply fleet-config.json from professionals-mini-setup (ctx size), with rollback
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/node-config-sync
+TimeoutStartSec=40min
+EOF
+  cat > /etc/systemd/system/node-config-sync.timer <<'EOF'
+[Unit]
+Description=Check fleet-config.json at boot and every 15 min
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now node-config-sync.timer >/dev/null 2>&1
+  SYNC_OK=on
+else
+  rm -f "$SYNC.new"; SYNC_OK=failed; warn "could not install node-config-sync (network?): run this setup again later"
+fi
+
 jq --arg ip "${TS_IP:-}" --arg tn "${TS_NAME:-}" --arg tags "${TAGS:-}" --arg m "$MODEL" --arg tps "${TPS:-}" --arg r "$REDIS_OK" \
   --arg role "$ROLE" --arg vt "${VM_TEST:-}" --argjson slots "${SANDBOX_SLOTS:-0}" \
   '. + {role:$role, tailscaleIp:$ip, tailscaleName:$tn, tailscaleTags:$tags, redis:$r}
@@ -287,6 +326,7 @@ echo -e "
   Role            : ${B}${ROLE}${N}
   $( [ "$ROLE" = ai ] && echo "Model           : ${MODEL}  ${TPS:+(${TPS} tok/s)}" || echo "Sandbox         : gVisor ${VM_TEST:-?}, ${SANDBOX_SLOTS} slots" )
   Redis           : ${REDIS_OK}
+  Config sync     : ${SYNC_OK:-?}  $( [ "$ROLE" = ai ] && echo "(ctx ${LLAMA_CTX} now; follows fleet-config.json)" )
   Saved           : /etc/nodeagent/identity.json
   SSH from laptop : ssh ${SUDO_USER:-user}@${TS_NAME:-$TS_WANT}
 "
