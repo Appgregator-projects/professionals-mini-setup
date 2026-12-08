@@ -27,7 +27,8 @@ MODEL_ALIAS=qwen4          # the model id the OpenAI API answers to (node agent 
 LLAMA_PORT=8001            # 8080 is the node agent's; engine "openai", ollamaUrl http://127.0.0.1:8001
 MODEL="${MODEL_REPO}:${MODEL_QUANT}"
 # Context size: whatever node-config-sync last applied from fleet-config.json (so a rerun keeps it), else 16k.
-LLAMA_CTX=$(sed -n 's/^LLAMA_CTX=\([0-9][0-9]*\)$/\1/p' /etc/nodeagent/llm.env 2>/dev/null | tail -1)
+# (no llm.env yet on PCs set up before node-config-sync: sed fails, and with pipefail + set -e that killed the run silently)
+LLAMA_CTX=$(sed -n 's/^LLAMA_CTX=\([0-9][0-9]*\)$/\1/p' /etc/nodeagent/llm.env 2>/dev/null | tail -1 || true)
 LLAMA_CTX=${LLAMA_CTX:-16384}
 REPO_RAW=https://raw.githubusercontent.com/Appgregator-projects/professionals-mini-setup/main
 G="\e[32m"; Y="\e[33m"; R="\e[31m"; B="\e[1m"; N="\e[0m"
