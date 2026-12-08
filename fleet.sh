@@ -32,18 +32,21 @@ fanout() { # $1 = role, $2 = command
   mkdir -p fleet-logs
   echo "$(wc -l <<<"$list" | tr -d ' ') PCs, $PAR at a time. Logs: ./fleet-logs/<name>.log"
   export CMD="$2"
-  xargs -P "$PAR" -I{} sh -c '
-    if ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new root@{} "$CMD" > fleet-logs/{}.log 2>&1
-    then echo "OK    {}"; else echo "FAIL  {}  (see fleet-logs/{}.log)"; fi' <<<"$list"
+  # Host goes in as $1, not via xargs -I: macOS xargs refuses -I commands over 255 bytes ("cannot be assembled, too long").
+  xargs -P "$PAR" -n 1 sh -c '
+    if ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new "root@$1" "$CMD" > "fleet-logs/$1.log" 2>&1
+    then echo "OK    $1"; else echo "FAIL  $1  (see fleet-logs/$1.log)"; fi' _ <<<"$list"
 }
 
 status() { # $1 = role. Reads /etc/nodeagent/config-status.json (written by node-config-sync) from every PC.
   local list dir; list=$(hosts "$1" 0)
   [ -n "$list" ] || { echo "no mini PCs for '$1'"; exit 0; }
   dir=fleet-logs/status; rm -rf "$dir"; mkdir -p "$dir"
-  awk -F'\t' '$2 == "online" {print $1}' <<<"$list" | xargs -P "$PAR" -I{} sh -c '
-    ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new root@{} \
-      "cat /etc/nodeagent/config-status.json 2>/dev/null || echo {}" > '"$dir"'/{}.json 2>/dev/null || echo "{\"state\":\"ssh-failed\"}" > '"$dir"'/{}.json' || true
+  export DIR=$dir
+  awk -F'\t' '$2 == "online" {print $1}' <<<"$list" | xargs -P "$PAR" -n 1 sh -c '
+    ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new "root@$1" \
+      "cat /etc/nodeagent/config-status.json 2>/dev/null || echo {}" > "$DIR/$1.json" 2>/dev/null \
+      || echo "{\"state\":\"ssh-failed\"}" > "$DIR/$1.json"' _ || true
   { printf 'PC\tTARGET\tRUNNING\tSTATE\tLAST CHECK\tMESSAGE\n'
     while IFS=$'\t' read -r n on _; do
       if [ "$on" != online ]; then printf '%s\t-\t-\tOFFLINE\t-\t-\n' "$n"; continue; fi
