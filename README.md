@@ -4,7 +4,10 @@
 
 **VM PC (30%):** `wget -qO- https://raw.githubusercontent.com/Appgregator-projects/professionals-mini-setup/main/vm.sh | sudo bash`
 
-Both ask for the member name and the Tailscale key. `wget` ships with Ubuntu Server, so nothing to install first.
+**One PC with Tailscale + Hermes Agent (not part of the fleet):** `wget -qO- https://raw.githubusercontent.com/Appgregator-projects/professionals-mini-setup/main/hermes.sh | sudo bash`
+([details](#tailscale--hermes-on-one-pc-hermessh))
+
+The first two ask for the member name and the Tailscale key. `wget` ships with Ubuntu Server, so nothing to install first.
 
 Fresh Ubuntu Server without curl? `sudo apt-get -o DPkg::Lock::Timeout=900 update && sudo apt-get -o DPkg::Lock::Timeout=900 install -y curl` first (the timeout waits for Ubuntu's automatic updates instead of failing on the dpkg lock).
 
@@ -75,3 +78,20 @@ Check every PC:
 ```
 Each PC keeps its status in `/etc/nodeagent/config-status.json` (no secrets), ready for the node agent's heartbeat to the console.
 PCs set up before this existed show `no-sync`: run `./fleet.sh update ai` once (no rebuild, no download).
+
+## Tailscale + Hermes on one PC (hermes.sh)
+
+Installs Tailscale (with SSH), [Hermes Agent](https://github.com/NousResearch/hermes-agent) as your normal user, its background
+gateway (starts at boot) and `mini-status`; turns off sleep. No local model. Then it opens the login menu (`hermes model`):
+
+- **ChatGPT:** "ChatGPT or Codex Subscription", link + code.
+- **Claude:** "Anthropic" -> OAuth, link + pasted code. Per the Hermes docs this needs Claude Max with extra usage credits; Pro does not work.
+
+The login is stored only on the PC (`~/.hermes`). From home:
+
+```bash
+ssh -t <user>@<tailscale-ip> mini-status -w               # live: CPU, temperature, RAM, disk, Tailscale, Hermes
+ssh -t <user>@<tailscale-ip> '~/.local/bin/hermes'        # chat
+```
+
+Options (env, after `sudo`): `NAME`, `TS_AUTHKEY`, `HERMES_USER`, `SKIP_LOGIN=1`.
